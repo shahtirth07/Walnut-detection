@@ -1,20 +1,64 @@
 # Python
 __pycache__/
 *.py[cod]
+*$py.class
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
 .venv/
 venv/
+.env
+*.egg-info/
+dist/
+build/
 
-# Dataset / local artifacts (do not commit)
+# Editors / OS
+.idea/
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db
+
+# ---------------------------------------------------------------
+# Large / local artifacts — do not commit
+# ---------------------------------------------------------------
+
+# Datasets and extracted patches
 InputData/
-models/
+output/
+# Keep tiny example annotations if you ever force-add them; default ignore all output/
 
-# Evaluation outputs / visualizations
+# Model weights (local checkpoints)
+models/
+*.pth
+*.pt
+*.onnx
+*.ckpt
+
+# YOLO / training run folders
+walnut_tiled_*/
+runs/
+wandb/
+
+# Evaluation outputs, overlays, score caches, diagnostics
+Results/
 detection_visualizations*/
 evaluation_results*.json
 evaluation_results*.txt
+
+# Sweep / training / debug logs (regenerable)
+*_log.txt
+*log*.txt
+training_log*.txt
+threshold_sweep_log*.txt
+sweep_log*.txt
 detection terminal results.txt
+
+# Misc local junk
+image.png
+read.txt
 combine_datasets.py
 
+# Optional: keep small sweep summary JSON if you want reproducibility
+# (uncomment the next line to ignore it too)
+# binary_parameter_sweep_results.json
