@@ -79,26 +79,64 @@ def match_detections(
 
     Returns (true_positives, false_positives, false_negatives).
     """
-    if len(detections) == 0 and len(ground_truth) == 0:
-        return 0, 0, 0
-    if len(detections) == 0:
-        return 0, 0, len(ground_truth)
-    if len(ground_truth) == 0:
-        return 0, len(detections), 0
+    tp_list, fp_list, fn_list = classify_detections(
+        detections, ground_truth, match_radius=match_radius
+    )
+    return len(tp_list), len(fp_list), len(fn_list)
 
+
+def classify_detections(
+    detections: List[Tuple[int, int]],
+    ground_truth: List[Tuple[int, int]],
+    confidences: List[float] | None = None,
+    match_radius: float = 48.0,
+) -> Tuple[List[Tuple[int, int, float]], List[Tuple[int, int, float]], List[Tuple[int, int]]]:
+    """Classify each detection and GT point as TP, FP, or FN.
+
+    Returns:
+        tp_dets: matched detections as (x, y, confidence)
+        fp_dets: unmatched/wrong detections as (x, y, confidence)
+        fn_gt: missed ground-truth points as (x, y)
+    """
+    if len(detections) == 0 and len(ground_truth) == 0:
+        return [], [], []
+    if len(detections) == 0:
+        return [], [], list(ground_truth)
+    if len(ground_truth) == 0:
+        confs = confidences or [0.0] * len(detections)
+        return [], [(x, y, float(c)) for (x, y), c in zip(detections, confs)], []
+
+    confs = confidences or [0.0] * len(detections)
     det_arr = np.array(detections, dtype=np.float64)
     gt_arr = np.array(ground_truth, dtype=np.float64)
 
-    # Cost matrix: Euclidean distance between every (det, gt) pair
-    diff = det_arr[:, None, :] - gt_arr[None, :, :]  # (D, G, 2)
-    cost = np.sqrt((diff ** 2).sum(axis=2))            # (D, G)
+    diff = det_arr[:, None, :] - gt_arr[None, :, :]
+    cost = np.sqrt((diff ** 2).sum(axis=2))
 
     row_idx, col_idx = linear_sum_assignment(cost)
 
-    tp = int(np.sum(cost[row_idx, col_idx] <= match_radius))
-    fp = len(detections) - tp
-    fn = len(ground_truth) - tp
-    return tp, fp, fn
+    matched_det: set[int] = set()
+    matched_gt: set[int] = set()
+    tp_list: List[Tuple[int, int, float]] = []
+
+    for r, c in zip(row_idx, col_idx):
+        if cost[r, c] <= match_radius:
+            x, y = detections[r]
+            tp_list.append((int(x), int(y), float(confs[r])))
+            matched_det.add(int(r))
+            matched_gt.add(int(c))
+
+    fp_list = [
+        (int(detections[i][0]), int(detections[i][1]), float(confs[i]))
+        for i in range(len(detections))
+        if i not in matched_det
+    ]
+    fn_list = [
+        (int(ground_truth[j][0]), int(ground_truth[j][1]))
+        for j in range(len(ground_truth))
+        if j not in matched_gt
+    ]
+    return tp_list, fp_list, fn_list
 
 
 # ---------------------------------------------------------------------------
@@ -109,6 +147,103 @@ def center_to_box(x: int, y: int, box_size: int) -> Tuple[int, int, int, int]:
     """Convert center (x, y) to axis-aligned box x1,y1,x2,y2 (inclusive)."""
     half = box_size // 2
     return x - half, y - half, x + half, y + half
+
+
+def _clip_box(x1: int, y1: int, x2: int, y2: int, w: int, h: int) -> Tuple[int, int, int, int]:
+    return (
+        max(0, min(x1, w - 1)),
+        max(0, min(y1, h - 1)),
+        max(0, min(x2, w - 1)),
+        max(0, min(y2, h - 1)),
+    )
+
+
+def _draw_labeled_box(
+    image: np.ndarray,
+    x: int,
+    y: int,
+    box_size: int,
+    color: Tuple[int, int, int],
+    label: str,
+) -> None:
+    h, w = image.shape[:2]
+    x1, y1, x2, y2 = center_to_box(x, y, box_size)
+    x1c, y1c, x2c, y2c = _clip_box(x1, y1, x2, y2, w, h)
+    cv2.rectangle(image, (x1c, y1c), (x2c, y2c), color, 2)
+    cv2.putText(
+        image, label, (x1c, max(12, y1c - 4)),
+        cv2.FONT_HERSHEY_SIMPLEX, 0.45, color, 1, cv2.LINE_AA,
+    )
+
+
+def save_match_visualization(
+    image_path: str,
+    tp_dets: List[Tuple[int, int, float]],
+    fp_dets: List[Tuple[int, int, float]],
+    fn_gt: List[Tuple[int, int]],
+    output_dir: Path,
+    stem: str,
+    box_size: int = 48,
+) -> Dict[str, str]:
+    """Save TP/FP/FN overlay: blue=TP, red=FP, yellow=FN (missed GT)."""
+    image = cv2.imread(image_path)
+    if image is None:
+        raise ValueError(f"Could not load image: {image_path}")
+
+    overlay = image.copy()
+    overlays_dir = output_dir / "match_overlays"
+    coords_dir = output_dir / "match_coordinates"
+    overlays_dir.mkdir(parents=True, exist_ok=True)
+    coords_dir.mkdir(parents=True, exist_ok=True)
+
+    blue = (255, 0, 0)    # BGR — true positive
+    red = (0, 0, 255)     # BGR — false positive
+    yellow = (0, 255, 255)  # BGR — false negative (missed)
+
+    lines = [
+        "# Match visualization (blue=TP, red=FP, yellow=FN)",
+        f"# Image: {stem}",
+        f"# Box size: {box_size} px",
+        "# Format: category x_center y_center [confidence] x1 y1 x2 y2",
+    ]
+
+    for x, y in fn_gt:
+        _draw_labeled_box(overlay, x, y, box_size, yellow, "FN")
+        x1, y1, x2, y2 = center_to_box(x, y, box_size)
+        x1c, y1c, x2c, y2c = _clip_box(x1, y1, x2, y2, overlay.shape[1], overlay.shape[0])
+        lines.append(f"FN {x} {y} {x1c} {y1c} {x2c} {y2c}")
+
+    for x, y, conf in fp_dets:
+        _draw_labeled_box(overlay, x, y, box_size, red, f"FP {conf:.2f}")
+        x1, y1, x2, y2 = center_to_box(x, y, box_size)
+        x1c, y1c, x2c, y2c = _clip_box(x1, y1, x2, y2, overlay.shape[1], overlay.shape[0])
+        lines.append(f"FP {x} {y} {conf:.4f} {x1c} {y1c} {x2c} {y2c}")
+
+    for x, y, conf in tp_dets:
+        _draw_labeled_box(overlay, x, y, box_size, blue, f"TP {conf:.2f}")
+        x1, y1, x2, y2 = center_to_box(x, y, box_size)
+        x1c, y1c, x2c, y2c = _clip_box(x1, y1, x2, y2, overlay.shape[1], overlay.shape[0])
+        lines.append(f"TP {x} {y} {conf:.4f} {x1c} {y1c} {x2c} {y2c}")
+
+    legend = f"TP={len(tp_dets)}  FP={len(fp_dets)}  FN={len(fn_gt)}"
+    cv2.putText(
+        overlay, legend, (10, 28),
+        cv2.FONT_HERSHEY_SIMPLEX, 0.8, (255, 255, 255), 2, cv2.LINE_AA,
+    )
+    cv2.putText(
+        overlay, "Blue=TP  Red=FP  Yellow=FN", (10, 56),
+        cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 255, 255), 1, cv2.LINE_AA,
+    )
+
+    overlay_path = overlays_dir / f"{stem}_matches.jpg"
+    txt_path = coords_dir / f"{stem}.txt"
+    cv2.imwrite(str(overlay_path), overlay)
+    txt_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    return {
+        "match_overlay": str(overlay_path),
+        "match_coordinates": str(txt_path),
+    }
 
 
 def save_detection_visualization(
@@ -207,6 +342,7 @@ def evaluate_dataset(
     detector: "WalnutDetector | None" = None,
     window_size: int = None,
     visualize_dir: str | None = None,
+    match_overlay_dir: str | None = None,
     box_size: int = 48,
 ) -> Optional[Dict]:
     """Run detector on a split and return aggregated metrics dict.
@@ -267,8 +403,11 @@ def evaluate_dataset(
     count_errors = []
     per_image = []
     vis_root = Path(visualize_dir) if visualize_dir else None
+    match_root = Path(match_overlay_dir) if match_overlay_dir else None
     if vis_root:
         vis_root.mkdir(parents=True, exist_ok=True)
+    if match_root:
+        match_root.mkdir(parents=True, exist_ok=True)
 
     for stem in valid_stems:
         img_path = str(_find_image(image_dir_p, stem))
@@ -291,6 +430,18 @@ def evaluate_dataset(
             "det_count": len(detections),
             "tp": tp, "fp": fp, "fn": fn,
         }
+
+        if match_root:
+            tp_dets, fp_dets, fn_gt = classify_detections(
+                detections, gt, confidences, match_radius
+            )
+            match_paths = save_match_visualization(
+                img_path, tp_dets, fp_dets, fn_gt, match_root, stem, box_size=box_size,
+            )
+            row["match_overlay_path"] = match_paths["match_overlay"]
+            row["match_coordinates_path"] = match_paths["match_coordinates"]
+            if verbose:
+                print(f"  match overlay: TP={tp} FP={fp} FN={fn} -> {match_paths['match_overlay']}")
 
         if vis_root:
             paths = save_detection_visualization(
@@ -336,7 +487,7 @@ def evaluate_dataset(
 
 def _find_image(image_dir: Path, stem: str) -> Optional[Path]:
     """Find image file for a given stem, trying common extensions."""
-    for ext in (".JPG", ".jpg", ".png", ".PNG", ".jpeg"):
+    for ext in (".JPG", ".jpg", ".png", ".PNG", ".jpeg", ".JPEG", ".TIF", ".tif", ".TIFF", ".tiff"):
         p = image_dir / f"{stem}{ext}"
         if p.exists():
             return p
@@ -514,6 +665,12 @@ def main():
         help="Save red-box overlays (overlays/) and coordinate files (coordinates/)",
     )
     parser.add_argument(
+        "--match_overlay_dir",
+        type=str,
+        default=None,
+        help="Save TP/FP/FN overlays: blue=TP, red=FP, yellow=FN (match_overlays/)",
+    )
+    parser.add_argument(
         "--box_size",
         type=int,
         default=48,
@@ -534,16 +691,20 @@ def main():
         )
 
     visualize_dir = args.visualize_dir
-    if visualize_dir is None and not args.no_save:
+    if visualize_dir is None and not args.no_save and args.match_overlay_dir is None:
         visualize_dir = str(
             WORKSPACE / f"detection_visualizations_{dataset_name.replace(' ', '_')}"
         )
+
+    match_overlay_dir = args.match_overlay_dir
 
     print("🥜 Walnut Detection Evaluation")
     print(f"Dataset: {dataset_name}")
     print(f"Device: {args.device}")
     if visualize_dir:
         print(f"Visualizations: {visualize_dir}")
+    if match_overlay_dir:
+        print(f"Match overlays: {match_overlay_dir}  (blue=TP, red=FP, yellow=FN)")
     print("=" * 50)
 
     metrics = evaluate_dataset(
@@ -563,6 +724,7 @@ def main():
         device=args.device,
         verbose=True,
         visualize_dir=visualize_dir,
+        match_overlay_dir=match_overlay_dir,
         box_size=args.box_size,
     )
 
@@ -598,6 +760,7 @@ def main():
                 },
                 "metrics": metrics,
                 "visualize_dir": visualize_dir,
+                "match_overlay_dir": match_overlay_dir,
                 "box_size": args.box_size,
             }
             saved_path = save_evaluation_report(report, output_file)
@@ -606,6 +769,9 @@ def main():
             if visualize_dir:
                 print(f"💾 Red-box overlays: {visualize_dir}/overlays/")
                 print(f"💾 Coordinates:      {visualize_dir}/coordinates/")
+            if match_overlay_dir:
+                print(f"💾 Match overlays:   {match_overlay_dir}/match_overlays/  (blue=TP red=FP yellow=FN)")
+                print(f"💾 Match coords:     {match_overlay_dir}/match_coordinates/")
 
 
 if __name__ == "__main__":

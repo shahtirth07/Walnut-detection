@@ -189,6 +189,38 @@ python walnut_detector.py \
 
 For `best_by_f1` from the sweep instead, use `--patch_size 16 --stride 12 --threshold 0.5`.
 
+### Export GeoJSON after detection (optional)
+
+Add `--geojson` to run detection and then build a GeoJSON map from per-image counts plus EXIF GPS on the source images. Images without GPS are logged to `{image_dir}/{folder}_missing_gps.ndjson`.
+
+```bash
+python walnut_detector.py \
+  --model_path models/walnut_classifier_phase1.pth \
+  --image_dir path/to/drone/images \
+  --output_dir output/detections \
+  --patch_size 24 --stride 8 --threshold 0.5 --cluster \
+  --geojson \
+  --device auto
+```
+
+Outputs:
+
+| File | Location |
+|------|----------|
+| `{folder}_image_counts.ndjson` | `output/detections/` (or `--counts_file`) |
+| `{folder}_walnut_counts.geojson` | next to source images in `--image_dir` |
+| `{folder}_missing_gps.ndjson` | next to source images (only if some images lack GPS) |
+
+Run GeoJSON export alone (after a prior detection run that wrote counts NDJSON):
+
+```bash
+python geojson_from_counts.py \
+  --image_dir path/to/drone/images \
+  --counts_file output/detections/quad_image_counts.ndjson
+```
+
+**Note:** GeoJSON points use each image’s GPS from EXIF; every detected walnut in an image is placed at that image’s coordinates (one point per count). For per-walnut georeferencing from pixel locations you would need an additional camera/geotransform step not included here.
+
 Metrics vs annotations (precision/recall/F1):
 
 ```bash

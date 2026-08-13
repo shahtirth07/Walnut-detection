@@ -19,6 +19,9 @@ How to run:
     --image_dir cropped_images \\
     --output_dir output/detections \\
     --threshold 0.6 --patch_size 32 --stride 16 --cluster
+
+  # Optional: export GeoJSON from EXIF GPS after detection
+  python walnut_detector.py ... --geojson
 """
 
 import os
@@ -34,6 +37,8 @@ import json
 from tqdm import tqdm
 import matplotlib.pyplot as plt
 from sklearn.cluster import DBSCAN
+
+from geojson_from_counts import counts_ndjson_path, generate_geojson, write_image_counts_ndjson
 
 class WalnutDetector:
     """Sliding window walnut detector using trained binary classifier"""
@@ -392,6 +397,17 @@ def main():
     parser.add_argument("--cluster_eps", type=float, default=24.0, help="DBSCAN eps in px for merging nearby detections (default: 24)")
     parser.add_argument("--local_max_size", type=int, default=5, help="Local maxima window size (odd, default: 5)")
     parser.add_argument("--nms_radius", type=float, default=12.0, help="NMS radius in px; 0 to disable (default: 12)")
+    parser.add_argument(
+        "--geojson",
+        action="store_true",
+        help="After detection, write per-image counts NDJSON and export GeoJSON from image EXIF GPS",
+    )
+    parser.add_argument(
+        "--counts_file",
+        type=str,
+        default=None,
+        help="Path for counts NDJSON (default: {output_dir or image_dir}/{folder}_image_counts.ndjson)",
+    )
     
     args = parser.parse_args()
     
@@ -409,6 +425,20 @@ def main():
         nms_radius=args.nms_radius,
     )
     
+    def maybe_export_geojson(
+        all_results: list[dict],
+        image_dir: str,
+        counts_file: str | None,
+    ) -> None:
+        if not all_results:
+            return
+        ndjson_path = counts_file or counts_ndjson_path(image_dir, args.output_dir)
+        write_image_counts_ndjson(all_results, ndjson_path)
+        print(f"Counts NDJSON saved to: {ndjson_path}")
+        if args.geojson:
+            print("\nExporting GeoJSON from image GPS...")
+            generate_geojson(ndjson_path, image_dir)
+
     # Process single image
     if args.image_path:
         print(f"Processing image: {args.image_path}")
@@ -419,6 +449,10 @@ def main():
         
         if args.output_dir:
             print(f"Results saved to: {args.output_dir}")
+
+        if args.geojson or args.counts_file:
+            image_dir = str(Path(args.image_path).parent)
+            maybe_export_geojson([results], image_dir, args.counts_file)
     
     # Process directory of images
     elif args.image_dir:
@@ -454,6 +488,9 @@ def main():
             with open(results_path, 'w') as f:
                 json.dump(all_results, f, indent=2)
             print(f"Results saved to: {results_path}")
+
+        if args.geojson or args.counts_file:
+            maybe_export_geojson(all_results, args.image_dir, args.counts_file)
     
     else:
         print("Please provide either --image_path or --image_dir")

@@ -93,7 +93,10 @@ def build_dataset(
                 shutil.rmtree(p)
         print(f"🧹 Removed existing train/val/test under {output_dir}")
 
-    exts = ["*.png", "*.PNG", "*.jpg", "*.JPG"]
+    exts = [
+        "*.png", "*.PNG", "*.jpg", "*.JPG", "*.jpeg", "*.JPEG",
+        "*.tif", "*.TIF", "*.tiff", "*.TIFF",
+    ]
     image_files = []
     for ext in exts:
         image_files.extend(image_dir.glob(ext))
