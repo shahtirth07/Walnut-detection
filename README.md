@@ -234,6 +234,79 @@ python evaluate_walnut_annotations.py \
   --device auto
 ```
 
+### Overlay detections on training / val / test images
+
+After you have a trained model and a `split.json`, draw boxes on the **full images** for any split (`train`, `val`, or `test`). Use this to sanity-check the model on the data it was trained on, not only on held-out test.
+
+**TP / FP / FN match overlays** (recommended) — blue = correct detection, red = false positive, yellow = missed GT:
+
+```bash
+python visualize_detection_matches.py \
+  --model_path models/walnut_classifier_phase1.pth \
+  --image_dir output \
+  --annotation_dir output/annotations \
+  --split_file output/dataset/split.json \
+  --split train \
+  --match_overlay_dir Results/train_match_overlays \
+  --patch_size 16 --stride 8 --threshold 0.5 \
+  --cluster_eps 28 --nms_radius 14 \
+  --device auto
+```
+
+Same for val/test: change `--split val` or `--split test` and the output folder.
+
+Or via the evaluator directly:
+
+```bash
+python evaluate_walnut_annotations.py \
+  --model_path models/walnut_classifier_phase1.pth \
+  --image_dir output \
+  --annotation_dir output/annotations \
+  --split_file output/dataset/split.json \
+  --split train \
+  --match_overlay_dir Results/train_match_overlays \
+  --patch_size 16 --stride 8 --threshold 0.5 \
+  --device auto
+```
+
+Outputs under `--match_overlay_dir`:
+
+| Path | Contents |
+|------|----------|
+| `match_overlays/*_matches.jpg` | Full-image overlays (blue/red/yellow) |
+| `match_coordinates/*.txt` | Per-image TP/FP/FN centers and boxes |
+
+**Detection-only red boxes** (no GT matching) — all detector peaks as red boxes:
+
+```bash
+python evaluate_walnut_annotations.py \
+  --model_path models/walnut_classifier_phase1.pth \
+  --image_dir output \
+  --annotation_dir output/annotations \
+  --split_file output/dataset/split.json \
+  --split train \
+  --visualize_dir Results/train_detection_overlays \
+  --patch_size 16 --stride 8 --threshold 0.5 \
+  --device auto
+```
+
+Writes `overlays/*_detections.jpg` and `coordinates/*.txt` under `--visualize_dir`.
+
+Optional: load patch/stride/threshold from a sweep file:
+
+```bash
+python visualize_detection_matches.py \
+  --model_path models/walnut_classifier_phase1.pth \
+  --image_dir output \
+  --annotation_dir output/annotations \
+  --split_file output/dataset/split.json \
+  --split train \
+  --match_overlay_dir Results/train_match_overlays \
+  --sweep_results binary_parameter_sweep_results.json \
+  --sweep_metric mae \
+  --device auto
+```
+
 ---
 
 ## 5. Optimize synthetic config (Optuna)
